@@ -4,6 +4,16 @@ import { useState, useEffect } from 'react';
 import { collection, getDocs, query, where, orderBy, limit, addDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { signUpWithRole, USER_ROLES } from '@/lib/auth';
+import { 
+  getAllRfidUsers, 
+  getRecentTransactions, 
+  addTransaction,
+  getAllRides,
+  updateRidePrice,
+  initializeRides,
+  addRide,
+  toggleRideStatus 
+} from '@/lib/database';
 import Sidebar from '@/components/layout/Sidebar';
 import Card from '@/components/ui/Card';
 import Button from '@/components/ui/Button';
@@ -27,67 +37,133 @@ export default function AdminDashboard() {
     displayName: '',
     username: '',
     password: '',
-    role: 'guest'
+    role: 'guest',
+    assignedRide: ''
   });
   const [userLoading, setUserLoading] = useState(false);
   const [userError, setUserError] = useState('');
   const [userSuccess, setUserSuccess] = useState('');
   const [usernameAvailable, setUsernameAvailable] = useState(true);
+  const [rides, setRides] = useState([]);
+  const [showRideModal, setShowRideModal] = useState(false);
+  const [selectedRide, setSelectedRide] = useState(null);
+  const [newPrice, setNewPrice] = useState('');
+  const [showAddRideModal, setShowAddRideModal] = useState(false);
+  const [newRideData, setNewRideData] = useState({ name: '', price: '' });
+  const [addRideLoading, setAddRideLoading] = useState(false);
 
   useEffect(() => {
     fetchDashboardData();
+    fetchRides();
   }, []);
 
   const fetchDashboardData = async () => {
     try {
-      // Fetch revenue data (last 7 days)
+      // Fetch real RFID users from Firebase
+      const usersResult = await getAllRfidUsers();
+      const activeCards = usersResult.success ? usersResult.data.length : 0;
+      
+      // Fetch real transactions from Firebase
+      const transactionsResult = await getRecentTransactions(100);
+      let realTransactions = [];
+      let totalRevenue = 0;
+      let totalTransactionCount = 0;
+      
+      if (transactionsResult.success) {
+        realTransactions = transactionsResult.data.map(transaction => ({
+          ...transaction,
+          timestamp: transaction.timestamp?.toDate ? transaction.timestamp.toDate() : new Date(transaction.timestamp)
+        }));
+        
+        totalTransactionCount = realTransactions.length;
+        
+        // Calculate revenue from transactions
+        totalRevenue = realTransactions
+          .filter(t => t.amount > 0)
+          .reduce((sum, t) => sum + t.amount, 0);
+      }
+      
+      // Generate revenue trend data based on real transactions
       const today = new Date();
       const last7Days = Array.from({ length: 7 }, (_, i) => {
         const date = new Date(today);
         date.setDate(date.getDate() - i);
+        const dayStart = new Date(date.setHours(0, 0, 0, 0));
+        const dayEnd = new Date(date.setHours(23, 59, 59, 999));
+        
+        const dayTransactions = realTransactions.filter(t => 
+          t.timestamp >= dayStart && t.timestamp <= dayEnd
+        );
+        
+        const dayRevenue = dayTransactions
+          .filter(t => t.amount > 0)
+          .reduce((sum, t) => sum + t.amount, 0);
+          
+        const dayGuests = new Set(dayTransactions.map(t => t.cardId)).size;
+        
         return {
-          date: date.toISOString().split('T')[0],
-          revenue: Math.floor(Math.random() * 5000) + 2000,
-          guests: Math.floor(Math.random() * 200) + 100
+          date: dayStart.toISOString().split('T')[0],
+          revenue: dayRevenue,
+          guests: dayGuests
         };
       }).reverse();
+      
       setRevenueData(last7Days);
+      
+      // Calculate total guests from unique card IDs
+      const uniqueCards = new Set(realTransactions.map(t => t.cardId));
+      const totalGuests = uniqueCards.size;
 
-      // Fetch ride popularity data
-      const rides = [
-        { name: 'Dragon Coaster', rides: 156, revenue: 3120 },
-        { name: 'Magic Carousel', rides: 134, revenue: 2680 },
-        { name: 'Thunder Mountain', rides: 98, revenue: 2940 },
-        { name: 'Fairy Wheel', rides: 87, revenue: 1740 },
-        { name: 'Space Adventure', rides: 76, revenue: 2280 },
-        { name: 'Pirate Ship', rides: 65, revenue: 1950 }
-      ];
-      setRidePopularity(rides);
-
-      // Calculate stats
-      const totalRevenue = last7Days.reduce((sum, day) => sum + day.revenue, 0);
-      const totalGuests = last7Days.reduce((sum, day) => sum + day.guests, 0);
+      // Analyze transaction types for ride popularity
+      const rideTransactions = realTransactions.filter(t => t.type.includes('Ride') || t.type === 'Credit Added');
+      const rideStats = {};
+      
+      rideTransactions.forEach(t => {
+        const rideName = t.type === 'Credit Added' ? 'Credit Top-up' : t.type;
+        if (!rideStats[rideName]) {
+          rideStats[rideName] = { name: rideName, rides: 0, revenue: 0 };
+        }
+        rideStats[rideName].rides += 1;
+        rideStats[rideName].revenue += Math.abs(t.amount);
+      });
+      
+      const ridePopularityData = Object.values(rideStats).slice(0, 6);
+      setRidePopularity(ridePopularityData.length > 0 ? ridePopularityData : [
+        { name: 'No Data', rides: 1, revenue: 0 }
+      ]);
       
       setStats({
         totalRevenue,
         totalGuests,
-        activeCards: 1247,
-        totalTransactions: 3456
+        activeCards,
+        totalTransactions: totalTransactionCount
       });
 
-      // Recent transactions
-      setRecentTransactions([
-        { id: 'TXN001', cardId: 'RFID-001', type: 'Ride', amount: -20, timestamp: new Date(), ride: 'Dragon Coaster' },
-        { id: 'TXN002', cardId: 'RFID-002', type: 'Top-up', amount: 50, timestamp: new Date() },
-        { id: 'TXN003', cardId: 'RFID-003', type: 'Ride', amount: -15, timestamp: new Date(), ride: 'Magic Carousel' },
-        { id: 'TXN004', cardId: 'RFID-004', type: 'Food', amount: -25, timestamp: new Date() },
-        { id: 'TXN005', cardId: 'RFID-005', type: 'Ride', amount: -30, timestamp: new Date(), ride: 'Thunder Mountain' }
-      ]);
+      // Set recent transactions (last 5)
+      setRecentTransactions(realTransactions.slice(0, 5));
 
     } catch (error) {
       console.error('Error fetching dashboard data:', error);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const fetchRides = async () => {
+    try {
+      const result = await getAllRides();
+      if (result.success) {
+        setRides(result.data);
+      } else {
+        // Initialize rides if none exist
+        await initializeRides();
+        const retryResult = await getAllRides();
+        if (retryResult.success) {
+          setRides(retryResult.data);
+        }
+      }
+    } catch (error) {
+      console.error('Error fetching rides:', error);
     }
   };
 
@@ -123,7 +199,8 @@ export default function AdminDashboard() {
         userFormData.username,
         userFormData.password,
         userFormData.displayName,
-        userFormData.role
+        userFormData.role,
+        userFormData.role === 'operator' ? userFormData.assignedRide : null
       );
       
       setUserSuccess('User created successfully!');
@@ -131,7 +208,8 @@ export default function AdminDashboard() {
         displayName: '',
         username: '',
         password: '',
-        role: 'guest'
+        role: 'guest',
+        assignedRide: ''
       });
       setUsernameAvailable(true);
       
@@ -152,6 +230,70 @@ export default function AdminDashboard() {
     setUserError('');
     setUserSuccess('');
     setUsernameAvailable(true);
+  };
+
+  const handleUpdateRidePrice = async () => {
+    if (!selectedRide || !newPrice) return;
+    
+    try {
+      const result = await updateRidePrice(selectedRide.id, parseFloat(newPrice));
+      if (result.success) {
+        await fetchRides();
+        setShowRideModal(false);
+        setSelectedRide(null);
+        setNewPrice('');
+        alert('Ride price updated successfully!');
+      } else {
+        alert(`Error: ${result.error}`);
+      }
+    } catch (error) {
+      console.error('Error updating ride price:', error);
+      alert('Error updating ride price');
+    }
+  };
+
+  const openRideModal = (ride) => {
+    setSelectedRide(ride);
+    setNewPrice(ride.price.toString());
+    setShowRideModal(true);
+  };
+
+  const handleAddRide = async (e) => {
+    e.preventDefault();
+    if (!newRideData.name.trim() || !newRideData.price) return;
+    
+    setAddRideLoading(true);
+    try {
+      const result = await addRide(newRideData.name.trim(), parseFloat(newRideData.price));
+      if (result.success) {
+        await fetchRides();
+        setShowAddRideModal(false);
+        setNewRideData({ name: '', price: '' });
+        alert('Ride added successfully!');
+      } else {
+        alert(`Error: ${result.error}`);
+      }
+    } catch (error) {
+      console.error('Error adding ride:', error);
+      alert('Error adding ride');
+    } finally {
+      setAddRideLoading(false);
+    }
+  };
+
+  const handleToggleRideStatus = async (rideId) => {
+    try {
+      const result = await toggleRideStatus(rideId);
+      if (result.success) {
+        await fetchRides();
+        alert(result.message);
+      } else {
+        alert(`Error: ${result.error}`);
+      }
+    } catch (error) {
+      console.error('Error toggling ride status:', error);
+      alert('Error updating ride status');
+    }
   };
 
   const checkUsernameAvailability = async (username) => {
@@ -338,6 +480,45 @@ export default function AdminDashboard() {
             </Card>
           </div>
 
+          {/* Ride Management */}
+          <Card className="p-6 mb-8">
+            <div className="flex justify-between items-center mb-4">
+              <h3 className="text-lg font-semibold text-gray-900">Ride Management</h3>
+              <Button onClick={() => setShowAddRideModal(true)}>
+                <svg className="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+                </svg>
+                Add New Ride
+              </Button>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {rides.map((ride) => (
+                <div key={ride.id} className="border border-gray-200 rounded-lg p-4 hover:shadow-md transition-shadow">
+                  <div className="flex justify-between items-start mb-2">
+                    <h4 className="font-medium text-gray-900">{ride.name}</h4>
+                    <button
+                      onClick={() => handleToggleRideStatus(ride.id)}
+                      className={`px-2 py-1 text-xs rounded-full cursor-pointer hover:opacity-80 transition-opacity ${
+                        ride.isActive ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'
+                      }`}
+                    >
+                      {ride.isActive ? 'Active' : 'Inactive'}
+                    </button>
+                  </div>
+                  <p className="text-2xl font-bold text-primary-600 mb-3">₱{ride.price}</p>
+                  <Button 
+                    variant="outline" 
+                    size="sm" 
+                    className="w-full"
+                    onClick={() => openRideModal(ride)}
+                  >
+                    Update Price
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </Card>
+
           {/* Quick Actions */}
           <Card className="p-6">
             <h3 className="text-lg font-semibold text-gray-900 mb-4">Quick Actions</h3>
@@ -460,6 +641,28 @@ export default function AdminDashboard() {
                 </select>
               </div>
 
+              {userFormData.role === 'operator' && (
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    Assigned Ride
+                  </label>
+                  <select
+                    name="assignedRide"
+                    value={userFormData.assignedRide}
+                    onChange={handleUserFormChange}
+                    className="w-full px-4 py-3 rounded-lg border border-gray-300 bg-white text-gray-900 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent"
+                    required={userFormData.role === 'operator'}
+                  >
+                    <option value="">Select a ride</option>
+                    {rides.filter(ride => ride.isActive).map((ride) => (
+                      <option key={ride.id} value={ride.id}>
+                        {ride.name} - ₱{ride.price}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <Input
                 label="Password"
                 type="password"
@@ -492,9 +695,145 @@ export default function AdminDashboard() {
                   type="submit"
                   className="flex-1"
                   loading={userLoading}
-                  disabled={!userFormData.username || !userFormData.password || !userFormData.displayName || !usernameAvailable}
+                  disabled={!userFormData.username || !userFormData.password || !userFormData.displayName || !usernameAvailable || (userFormData.role === 'operator' && !userFormData.assignedRide)}
                 >
                   Create User
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Ride Price Update Modal */}
+      {showRideModal && (
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-md">
+            <div className="p-6 border-b border-gray-200">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xl font-semibold text-gray-900">Update Ride Price</h3>
+                <button
+                  onClick={() => {
+                    setShowRideModal(false);
+                    setSelectedRide(null);
+                    setNewPrice('');
+                  }}
+                  className="text-gray-400 hover:text-gray-600 transition-colors"
+                >
+                  <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div className="p-6 space-y-4">
+              {selectedRide && (
+                <>
+                  <div className="text-center mb-4">
+                    <h4 className="text-lg font-medium text-gray-900">{selectedRide.name}</h4>
+                    <p className="text-gray-600">Current Price: ₱{selectedRide.price}</p>
+                  </div>
+
+                  <Input
+                    label="New Price"
+                    type="number"
+                    value={newPrice}
+                    onChange={(e) => setNewPrice(e.target.value)}
+                    placeholder="Enter new price"
+                    required
+                  />
+
+                  <div className="flex gap-3 pt-4">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => {
+                        setShowRideModal(false);
+                        setSelectedRide(null);
+                        setNewPrice('');
+                      }}
+                      className="flex-1"
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      type="button"
+                      onClick={handleUpdateRidePrice}
+                      className="flex-1"
+                      disabled={!newPrice || parseFloat(newPrice) <= 0}
+                    >
+                      Update Price
+                    </Button>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Add New Ride Modal */}
+      {showAddRideModal && (
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-md">
+            <div className="p-6 border-b border-gray-200">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xl font-semibold text-gray-900">Add New Ride</h3>
+                <button
+                  onClick={() => {
+                    setShowAddRideModal(false);
+                    setNewRideData({ name: '', price: '' });
+                  }}
+                  className="text-gray-400 hover:text-gray-600 transition-colors"
+                >
+                  <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <form onSubmit={handleAddRide} className="p-6 space-y-4">
+              <Input
+                label="Ride Name"
+                type="text"
+                value={newRideData.name}
+                onChange={(e) => setNewRideData({ ...newRideData, name: e.target.value })}
+                placeholder="Enter ride name"
+                required
+              />
+
+              <Input
+                label="Price (₱)"
+                type="number"
+                value={newRideData.price}
+                onChange={(e) => setNewRideData({ ...newRideData, price: e.target.value })}
+                placeholder="Enter ride price"
+                min="1"
+                step="0.01"
+                required
+              />
+
+              <div className="flex gap-3 pt-4">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    setShowAddRideModal(false);
+                    setNewRideData({ name: '', price: '' });
+                  }}
+                  className="flex-1"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  className="flex-1"
+                  loading={addRideLoading}
+                  disabled={!newRideData.name.trim() || !newRideData.price || parseFloat(newRideData.price) <= 0}
+                >
+                  Add Ride
                 </Button>
               </div>
             </form>

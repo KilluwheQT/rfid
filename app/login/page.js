@@ -20,41 +20,6 @@ export default function LoginPage() {
     setLoading(true);
     setError('');
 
-    // Demo mode bypass for testing
-    const demoAccounts = {
-      'admin': 'admin',
-      'cashier': 'cashier', 
-      'operator': 'operator',
-      'guest': 'guest'
-    };
-
-    if (demoAccounts[username] && password === 'test123') {
-      const role = demoAccounts[username];
-      
-      // Set demo cookies
-      document.cookie = `auth-token=demo-token; path=/; max-age=86400`;
-      document.cookie = `user-role=${role}; path=/; max-age=86400`;
-      
-      // Redirect based on role
-      switch (role) {
-        case 'admin':
-          router.push('/admin');
-          break;
-        case 'cashier':
-          router.push('/cashier');
-          break;
-        case 'operator':
-          router.push('/operator');
-          break;
-        case 'guest':
-          router.push('/guest');
-          break;
-        default:
-          router.push('/');
-      }
-      setLoading(false);
-      return;
-    }
 
     try {
       const { user, role } = await signIn(username, password);
@@ -81,20 +46,12 @@ export default function LoginPage() {
           router.push('/');
       }
     } catch (error) {
-      setError('Invalid credentials. Use demo accounts: admin, cashier, operator, or guest with password: test123');
+      setError('Invalid credentials. Please contact an administrator.');
     } finally {
       setLoading(false);
     }
   };
 
-  const quickLogin = async (username, password) => {
-    setUsername(username);
-    setPassword(password);
-    // Trigger login after state update
-    setTimeout(() => {
-      handleLogin({ preventDefault: () => {} });
-    }, 100);
-  };
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-primary-50 to-secondary-50 flex items-center justify-center p-4">
@@ -149,38 +106,7 @@ export default function LoginPage() {
             </Button>
           </form>
 
-          {/* Quick Login Demo */}
-          <div className="mt-6 pt-6 border-t border-gray-200">
-            <p className="text-center text-sm text-gray-600 mb-4">
-              Quick login for demo:
-            </p>
-            <div className="grid grid-cols-2 gap-3">
-              <button
-                onClick={() => quickLogin('admin', 'test123')}
-                className="px-3 py-2 rounded-lg border border-gray-300 bg-white text-gray-700 text-xs hover:bg-gray-50 transition-colors duration-200"
-              >
-                Admin
-              </button>
-              <button
-                onClick={() => quickLogin('cashier', 'test123')}
-                className="px-3 py-2 rounded-lg border border-gray-300 bg-white text-gray-700 text-xs hover:bg-gray-50 transition-colors duration-200"
-              >
-                Cashier
-              </button>
-              <button
-                onClick={() => quickLogin('operator', 'test123')}
-                className="px-3 py-2 rounded-lg border border-gray-300 bg-white text-gray-700 text-xs hover:bg-gray-50 transition-colors duration-200"
-              >
-                Operator
-              </button>
-              <button
-                onClick={() => quickLogin('guest', 'test123')}
-                className="px-2 py-2 rounded-lg border border-gray-300 bg-white text-gray-700 text-xs hover:bg-gray-50 transition-colors duration-200"
-              >
-                Guest
-              </button>
-            </div>
-          </div>
+          
 
           <div className="mt-6 text-center">
             <p className="text-gray-600 text-sm">

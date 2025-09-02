@@ -1,16 +1,30 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { collection, addDoc, doc, updateDoc, getDoc, getDocs, query, where, orderBy, limit } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
+import { onAuthStateChanged } from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore';
+import { auth, db } from '@/lib/firebase';
+import { 
+  getRfidUserByTag, 
+  addRfidUser, 
+  updateUserCredits,
+  addCreditsToUser,
+  deductCreditsFromUser,
+  getAllRfidUsers,
+  addTransaction,
+  getRecentTransactions
+} from '@/lib/database';
 import Sidebar from '@/components/layout/Sidebar';
 import Card from '@/components/ui/Card';
 import Button from '@/components/ui/Button';
 import Input from '@/components/ui/Input';
 import Tabs from '@/components/ui/Tabs';
 import Table, { TableHead, TableBody, TableRow, TableHeader, TableCell } from '@/components/ui/Table';
+import RfidScanner from '@/components/RfidScanner';
 
 export default function CashierDashboard() {
+  const [currentUser, setCurrentUser] = useState(null);
+  const [userData, setUserData] = useState(null);
   const [activeTab, setActiveTab] = useState('lookup');
   const [cardLookup, setCardLookup] = useState('');
   const [cardData, setCardData] = useState(null);
@@ -19,9 +33,30 @@ export default function CashierDashboard() {
   const [newCard, setNewCard] = useState({
     cardId: '',
     initialCredit: 0,
-    guestName: '',
-    guestEmail: ''
+    guestName: ''
   });
+
+  const [scannedRfid, setScannedRfid] = useState('');
+  const [isNewCard, setIsNewCard] = useState(false);
+  
+  // Get current operator name
+  const getOperatorName = () => {
+    // Special handling for killuwhe21@gmail.com admin
+    if (currentUser?.email === 'killuwhe21@gmail.com') {
+      return 'admin';
+    }
+    if (userData?.username) {
+      return userData.username;
+    }
+    if (userData?.displayName) {
+      return userData.displayName;
+    }
+    if (currentUser?.email) {
+      // Extract username from email (remove @fantasyland.local)
+      return currentUser.email.replace('@fantasyland.local', '');
+    }
+    return 'Unknown Cashier';
+  };
 
   const [creditForm, setCreditForm] = useState({
     amount: '',
@@ -29,47 +64,79 @@ export default function CashierDashboard() {
   });
 
   useEffect(() => {
+    // Listen for auth state changes
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      setCurrentUser(user);
+      
+      if (user) {
+        // Fetch user data from Firestore
+        try {
+          const userDoc = await getDoc(doc(db, 'users', user.uid));
+          if (userDoc.exists()) {
+            setUserData(userDoc.data());
+          }
+        } catch (error) {
+          console.error('Error fetching user data:', error);
+        }
+      } else {
+        setUserData(null);
+      }
+    });
+
     fetchRecentTransactions();
+    
+    return () => unsubscribe();
   }, []);
 
   const fetchRecentTransactions = async () => {
     try {
-      // Mock data for recent transactions
-      const mockTransactions = [
-        { id: 'TXN001', cardId: 'RFID-001', type: 'Credit Added', amount: 50, timestamp: new Date(), operator: 'cashier@fantasyland.com' },
-        { id: 'TXN002', cardId: 'RFID-002', type: 'Refund', amount: -25, timestamp: new Date(), operator: 'cashier@fantasyland.com' },
-        { id: 'TXN003', cardId: 'RFID-003', type: 'Credit Added', amount: 30, timestamp: new Date(), operator: 'cashier@fantasyland.com' },
-        { id: 'TXN004', cardId: 'RFID-004', type: 'New Card', amount: 100, timestamp: new Date(), operator: 'cashier@fantasyland.com' },
-        { id: 'TXN005', cardId: 'RFID-005', type: 'Credit Added', amount: 75, timestamp: new Date(), operator: 'cashier@fantasyland.com' }
-      ];
-      setTransactions(mockTransactions);
+      const result = await getRecentTransactions(20);
+      if (result.success) {
+        // Convert Firestore timestamps to JavaScript Date objects
+        const processedTransactions = result.data.map(transaction => ({
+          ...transaction,
+          timestamp: transaction.timestamp?.toDate ? transaction.timestamp.toDate() : new Date(transaction.timestamp)
+        }));
+        setTransactions(processedTransactions);
+      } else {
+        console.error('Failed to fetch transactions:', result.error);
+        setTransactions([]);
+      }
     } catch (error) {
       console.error('Error fetching transactions:', error);
+      setTransactions([]);
     }
   };
 
-  const lookupCard = async () => {
-    if (!cardLookup.trim()) return;
+  const lookupCard = async (rfidToLookup = null) => {
+    const rfidId = rfidToLookup || cardLookup.trim();
+    if (!rfidId) return;
     
     setLoading(true);
     try {
-      // Mock card data lookup
-      const mockCardData = {
-        cardId: cardLookup,
-        balance: Math.floor(Math.random() * 200) + 50,
-        guestName: 'John Doe',
-        guestEmail: 'john.doe@email.com',
-        isActive: true,
-        createdAt: new Date('2024-01-15'),
-        lastUsed: new Date(),
-        totalSpent: Math.floor(Math.random() * 500) + 100,
-        rideHistory: [
-          { ride: 'Dragon Coaster', cost: 20, timestamp: new Date() },
-          { ride: 'Magic Carousel', cost: 15, timestamp: new Date() },
-          { ride: 'Thunder Mountain', cost: 30, timestamp: new Date() }
-        ]
-      };
-      setCardData(mockCardData);
+      const result = await getRfidUserByTag(rfidId);
+      if (result.success) {
+        const userData = result.data;
+        setCardData({
+          cardId: userData.tag_id,
+          balance: userData.credits,
+          guestName: userData.name,
+          isActive: true,
+          createdAt: userData.created_at?.toDate() || new Date(),
+          lastUsed: userData.updated_at?.toDate() || new Date(),
+          totalSpent: 0, // Can be calculated from transaction history
+          rideHistory: [] // Can be populated from ride transactions
+        });
+        setIsNewCard(false);
+      } else {
+        // Card not found - prepare for new card creation
+        setCardData(null);
+        setIsNewCard(true);
+        setNewCard({ ...newCard, cardId: rfidId });
+        if (rfidToLookup) {
+          setActiveTab('issue'); // Switch to issue tab for new cards
+        }
+      }
     } catch (error) {
       console.error('Error looking up card:', error);
       setCardData(null);
@@ -84,30 +151,37 @@ export default function CashierDashboard() {
     setLoading(true);
     try {
       const amount = parseFloat(creditForm.amount);
-      const newBalance = creditForm.type === 'add' 
-        ? cardData.balance + amount 
-        : cardData.balance - amount;
-
-      // Update card data
-      setCardData({
-        ...cardData,
-        balance: newBalance
-      });
-
-      // Add transaction record
-      const newTransaction = {
-        id: `TXN${Date.now()}`,
-        cardId: cardData.cardId,
-        type: creditForm.type === 'add' ? 'Credit Added' : 'Refund',
-        amount: creditForm.type === 'add' ? amount : -amount,
-        timestamp: new Date(),
-        operator: 'cashier@fantasyland.com'
-      };
-
-      setTransactions([newTransaction, ...transactions]);
-      setCreditForm({ amount: '', type: 'add' });
+      let result;
       
-      alert(`Successfully ${creditForm.type === 'add' ? 'added' : 'refunded'} $${amount}`);
+      if (creditForm.type === 'add') {
+        result = await addCreditsToUser(cardData.cardId, amount);
+      } else {
+        result = await deductCreditsFromUser(cardData.cardId, amount);
+      }
+
+      if (result.success) {
+        // Refresh card data
+        await lookupCard(cardData.cardId);
+        
+        // Add transaction record to Firebase
+        const transactionData = {
+          cardId: cardData.cardId,
+          type: creditForm.type === 'add' ? 'Credit Added' : 'Refund',
+          amount: creditForm.type === 'add' ? amount : -amount,
+          operator: getOperatorName()
+        };
+
+        await addTransaction(transactionData);
+        
+        // Refresh transactions from database
+        await fetchRecentTransactions();
+        
+        setCreditForm({ amount: '', type: 'add' });
+        
+        alert(`Successfully ${creditForm.type === 'add' ? 'added' : 'refunded'} ₱${amount}`);
+      } else {
+        alert(`Error: ${result.error}`);
+      }
     } catch (error) {
       console.error('Error updating credit:', error);
       alert('Error updating credit');
@@ -124,31 +198,37 @@ export default function CashierDashboard() {
 
     setLoading(true);
     try {
-      // Create new card record
-      const cardRecord = {
-        cardId: newCard.cardId,
-        balance: parseFloat(newCard.initialCredit) || 0,
-        guestName: newCard.guestName,
-        guestEmail: newCard.guestEmail,
-        isActive: true,
-        createdAt: new Date(),
-        totalSpent: 0
-      };
+      const result = await addRfidUser(
+        newCard.cardId, 
+        newCard.guestName, 
+        parseFloat(newCard.initialCredit) || 0
+      );
 
-      // Add transaction record
-      const newTransaction = {
-        id: `TXN${Date.now()}`,
-        cardId: newCard.cardId,
-        type: 'New Card',
-        amount: parseFloat(newCard.initialCredit) || 0,
-        timestamp: new Date(),
-        operator: 'cashier@fantasyland.com'
-      };
+      if (result.success) {
+        // Add transaction record to Firebase
+        const transactionData = {
+          cardId: newCard.cardId,
+          type: 'New Card',
+          amount: parseFloat(newCard.initialCredit) || 0,
+          operator: getOperatorName()
+        };
 
-      setTransactions([newTransaction, ...transactions]);
-      setNewCard({ cardId: '', initialCredit: 0, guestName: '', guestEmail: '' });
-      
-      alert(`New card ${newCard.cardId} issued successfully!`);
+        await addTransaction(transactionData);
+        
+        // Refresh transactions from database
+        await fetchRecentTransactions();
+        
+        setNewCard({ cardId: '', initialCredit: 0, guestName: '' });
+        setIsNewCard(false);
+        
+        // Automatically lookup the newly created card
+        await lookupCard(newCard.cardId);
+        setActiveTab('lookup');
+        
+        alert(`New card ${newCard.cardId} issued successfully!`);
+      } else {
+        alert(`Error creating card: ${result.error}`);
+      }
     } catch (error) {
       console.error('Error issuing new card:', error);
       alert('Error issuing new card');
@@ -158,8 +238,14 @@ export default function CashierDashboard() {
   };
 
   const generateCardId = () => {
-    const randomId = `RFID-${Math.random().toString(36).substr(2, 6).toUpperCase()}`;
+    const randomId = `${Date.now().toString().slice(-10)}`;
     setNewCard({ ...newCard, cardId: randomId });
+  };
+
+  const handleRfidScanned = async (rfidData) => {
+    setScannedRfid(rfidData);
+    setCardLookup(rfidData);
+    await lookupCard(rfidData);
   };
 
   return (
@@ -189,34 +275,47 @@ export default function CashierDashboard() {
           {/* Card Lookup Tab */}
           {activeTab === 'lookup' && (
             <div className="space-y-6">
-              <Card className="p-6">
-                <h3 className="text-lg font-semibold text-gray-900 mb-4">RFID Card Lookup</h3>
-                <div className="flex gap-4 mb-4">
-                  <Input
-                    placeholder="Enter RFID Card ID (e.g., RFID-001)"
-                    value={cardLookup}
-                    onChange={(e) => setCardLookup(e.target.value)}
-                    className="flex-1"
-                  />
-                  <Button onClick={lookupCard} loading={loading}>
-                    Lookup Card
-                  </Button>
-                </div>
+              {/* RFID Scanner */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <RfidScanner 
+                  onRfidScanned={handleRfidScanned}
+                  isActive={true}
+                  className="h-fit"
+                />
                 
-                {/* Quick lookup buttons */}
-                <div className="flex gap-2 flex-wrap">
-                  <p className="text-sm text-gray-600 w-full mb-2">Quick lookup:</p>
-                  {['RFID-001', 'RFID-002', 'RFID-003', 'RFID-004'].map((id) => (
-                    <button
-                      key={id}
-                      onClick={() => setCardLookup(id)}
-                      className="px-3 py-1 text-xs bg-gray-100 hover:bg-gray-200 rounded-md transition-colors"
-                    >
-                      {id}
-                    </button>
-                  ))}
-                </div>
-              </Card>
+                <Card className="p-6">
+                  <h3 className="text-lg font-semibold text-gray-900 mb-4">Scan Status</h3>
+                  
+                  {scannedRfid && (
+                    <div className="mb-4 p-3 bg-blue-50 rounded-lg">
+                      <p className="text-sm text-blue-800">
+                        <strong>Last Scanned:</strong> {scannedRfid}
+                      </p>
+                    </div>
+                  )}
+                  
+                  {isNewCard && (
+                    <div className="mb-4 p-3 bg-yellow-50 rounded-lg">
+                      <p className="text-sm text-yellow-800">
+                        <strong>New Card Detected!</strong> Card {scannedRfid} not found in database.
+                      </p>
+                      <Button 
+                        size="sm" 
+                        className="mt-2"
+                        onClick={() => setActiveTab('issue')}
+                      >
+                        Create New Card
+                      </Button>
+                    </div>
+                  )}
+                  
+                  {!scannedRfid && !isNewCard && (
+                    <div className="p-4 text-center text-gray-500">
+                      <p>Scan an RFID card to get started</p>
+                    </div>
+                  )}
+                </Card>
+              </div>
 
               {/* Card Details */}
               {cardData && (
@@ -238,11 +337,11 @@ export default function CashierDashboard() {
                       </div>
                       <div className="flex justify-between">
                         <span className="text-gray-600">Current Balance:</span>
-                        <span className="font-bold text-green-600">${cardData.balance}</span>
+                        <span className="font-bold text-green-600">₱{cardData.balance}</span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-gray-600">Total Spent:</span>
-                        <span className="font-medium">${cardData.totalSpent}</span>
+                        <span className="font-medium">₱{cardData.totalSpent}</span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-gray-600">Status:</span>
@@ -275,7 +374,7 @@ export default function CashierDashboard() {
                       </div>
                       
                       <Input
-                        label="Amount ($)"
+                        label="Amount (₱)"
                         type="number"
                         placeholder="0.00"
                         value={creditForm.amount}
@@ -306,7 +405,7 @@ export default function CashierDashboard() {
                           <p className="font-medium text-gray-900">{ride.ride}</p>
                           <p className="text-sm text-gray-600">{ride.timestamp.toLocaleString()}</p>
                         </div>
-                        <span className="font-medium text-red-600">-${ride.cost}</span>
+                        <span className="font-medium text-red-600">-₱{ride.cost}</span>
                       </div>
                     ))}
                   </div>
@@ -317,78 +416,97 @@ export default function CashierDashboard() {
 
           {/* Issue New Card Tab */}
           {activeTab === 'issue' && (
-            <Card className="p-6">
-              <h3 className="text-lg font-semibold text-gray-900 mb-4">Issue New RFID Card</h3>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div className="space-y-4">
-                  <div className="flex gap-2">
+            <div className="space-y-6">
+              {/* RFID Scanner for New Cards */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <RfidScanner 
+                  onRfidScanned={handleRfidScanned}
+                  isActive={true}
+                  className="h-fit"
+                />
+                
+                <Card className="p-6">
+                  <h3 className="text-lg font-semibold text-gray-900 mb-4">Scan or Enter Card Details</h3>
+                  <p className="text-sm text-gray-600 mb-4">
+                    Scan an RFID card or manually enter card details below.
+                  </p>
+                  
+                  {scannedRfid && (
+                    <div className="mb-4 p-3 bg-green-50 rounded-lg">
+                      <p className="text-sm text-green-800">
+                        <strong>Scanned Card:</strong> {scannedRfid}
+                      </p>
+                    </div>
+                  )}
+                </Card>
+              </div>
+              
+              <Card className="p-6">
+                <h3 className="text-lg font-semibold text-gray-900 mb-4">Issue New RFID Card</h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  <div className="space-y-4">
+                    <div className="flex gap-2">
+                      <Input
+                        label="Card ID"
+                        placeholder="Scan card or enter manually"
+                        value={newCard.cardId}
+                        onChange={(e) => setNewCard({ ...newCard, cardId: e.target.value })}
+                        className="flex-1"
+                        disabled={scannedRfid && newCard.cardId === scannedRfid}
+                      />
+                      <Button 
+                        onClick={generateCardId}
+                        variant="outline"
+                        className="mt-6"
+                      >
+                        Generate
+                      </Button>
+                    </div>
+                    
                     <Input
-                      label="Card ID"
-                      placeholder="RFID-XXXXXX"
-                      value={newCard.cardId}
-                      onChange={(e) => setNewCard({ ...newCard, cardId: e.target.value })}
-                      className="flex-1"
+                      label="Guest Name *"
+                      placeholder="Enter guest name"
+                      value={newCard.guestName}
+                      onChange={(e) => setNewCard({ ...newCard, guestName: e.target.value })}
                     />
+                    
+                    <Input
+                      label="Initial Credit (₱)"
+                      type="number"
+                      placeholder="0.00"
+                      value={newCard.initialCredit}
+                      onChange={(e) => setNewCard({ ...newCard, initialCredit: e.target.value })}
+                    />
+                    
                     <Button 
-                      onClick={generateCardId}
-                      variant="outline"
-                      className="mt-6"
+                      onClick={issueNewCard} 
+                      loading={loading}
+                      className="w-full"
+                      disabled={!newCard.cardId || !newCard.guestName}
                     >
-                      Generate
+                      Issue New Card
                     </Button>
                   </div>
-                  
-                  <Input
-                    label="Guest Name *"
-                    placeholder="John Doe"
-                    value={newCard.guestName}
-                    onChange={(e) => setNewCard({ ...newCard, guestName: e.target.value })}
-                  />
-                  
-                  <Input
-                    label="Guest Email"
-                    type="email"
-                    placeholder="john.doe@email.com"
-                    value={newCard.guestEmail}
-                    onChange={(e) => setNewCard({ ...newCard, guestEmail: e.target.value })}
-                  />
-                  
-                  <Input
-                    label="Initial Credit ($)"
-                    type="number"
-                    placeholder="0.00"
-                    value={newCard.initialCredit}
-                    onChange={(e) => setNewCard({ ...newCard, initialCredit: e.target.value })}
-                  />
-                  
-                  <Button 
-                    onClick={issueNewCard} 
-                    loading={loading}
-                    className="w-full"
-                    disabled={!newCard.cardId || !newCard.guestName}
-                  >
-                    Issue New Card
-                  </Button>
-                </div>
                 
-                <div className="bg-gradient-to-br from-primary-50 to-secondary-50 p-6 rounded-lg">
-                  <h4 className="font-semibold text-gray-900 mb-3">Card Preview</h4>
-                  <div className="bg-white p-4 rounded-lg shadow-sm border">
-                    <div className="text-center">
-                      <h5 className="text-lg font-bold bg-gradient-to-r from-primary-600 to-secondary-600 bg-clip-text text-transparent">
-                        FantasyLand
-                      </h5>
-                      <p className="text-xs text-gray-600 mb-3">RFID Card</p>
-                      <p className="font-mono text-sm font-medium">{newCard.cardId || 'RFID-XXXXXX'}</p>
-                      <p className="text-sm text-gray-700 mt-2">{newCard.guestName || 'Guest Name'}</p>
-                      <p className="text-lg font-bold text-green-600 mt-2">
-                        ${newCard.initialCredit || '0.00'}
-                      </p>
+                  <div className="bg-gradient-to-br from-primary-50 to-secondary-50 p-6 rounded-lg">
+                    <h4 className="font-semibold text-gray-900 mb-3">Card Preview</h4>
+                    <div className="bg-white p-4 rounded-lg shadow-sm border">
+                      <div className="text-center">
+                        <h5 className="text-lg font-bold bg-gradient-to-r from-primary-600 to-secondary-600 bg-clip-text text-transparent">
+                          FantasyLand
+                        </h5>
+                        <p className="text-xs text-gray-600 mb-3">RFID Card</p>
+                        <p className="font-mono text-sm font-medium">{newCard.cardId || 'Scan or Enter Card ID'}</p>
+                        <p className="text-sm text-gray-700 mt-2">{newCard.guestName || 'Guest Name'}</p>
+                        <p className="text-lg font-bold text-green-600 mt-2">
+                          ₱{newCard.initialCredit || '0.00'}
+                        </p>
+                      </div>
                     </div>
                   </div>
                 </div>
-              </div>
-            </Card>
+              </Card>
+            </div>
           )}
 
           {/* Transactions Tab */}
@@ -420,7 +538,7 @@ export default function CashierDashboard() {
                         <TableCell className="font-medium">{transaction.cardId}</TableCell>
                         <TableCell>{transaction.type}</TableCell>
                         <TableCell className={`font-medium ${transaction.amount > 0 ? 'text-green-600' : 'text-red-600'}`}>
-                          {transaction.amount > 0 ? '+' : ''}${Math.abs(transaction.amount)}
+                          {transaction.amount > 0 ? '+' : ''}₱{Math.abs(transaction.amount)}
                         </TableCell>
                         <TableCell className="text-sm text-gray-600">
                           {transaction.timestamp.toLocaleString()}
