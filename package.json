@@ -6,7 +6,8 @@
     "dev": "next dev --turbopack",
     "build": "next build --turbopack",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "add-users": "node scripts/add-sample-users.js"
   },
   "dependencies": {
     "firebase": "^12.2.1",

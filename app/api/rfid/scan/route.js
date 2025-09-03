@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { doc, getDoc, updateDoc, addDoc, collection, serverTimestamp } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
+import { db } from '@/lib/firebase.js';
 
 export async function POST(request) {
   try {
@@ -10,8 +10,8 @@ export async function POST(request) {
       return NextResponse.json({ error: 'Missing required fields' }, { status: 400 });
     }
 
-    // Get current card data
-    const cardRef = doc(db, 'rfid_cards', cardId);
+    // Get current card data from rfid_users collection
+    const cardRef = doc(db, 'rfid_users', cardId);
     const cardDoc = await getDoc(cardRef);
 
     if (!cardDoc.exists()) {
@@ -24,17 +24,7 @@ export async function POST(request) {
     }
 
     const cardData = cardDoc.data();
-    const currentBalance = cardData.balance || 0;
-
-    // Check if card is active
-    if (!cardData.isActive) {
-      return NextResponse.json({
-        success: false,
-        approved: false,
-        reason: 'Card is inactive',
-        card: cardData
-      });
-    }
+    const currentBalance = cardData.credits || 0;
 
     // Check if sufficient funds
     if (currentBalance < rideCost) {
@@ -44,7 +34,7 @@ export async function POST(request) {
         rideId,
         cost: rideCost,
         status: 'denied',
-        reason: 'Insufficient funds',
+        reason: 'Insufficient credits',
         operatorId,
         timestamp: serverTimestamp()
       });
@@ -52,11 +42,11 @@ export async function POST(request) {
       return NextResponse.json({
         success: false,
         approved: false,
-        reason: 'Insufficient funds',
+        reason: 'Insufficient credits',
         card: {
           ...cardData,
-          createdAt: cardData.createdAt.toDate(),
-          lastUsed: cardData.lastUsed?.toDate()
+          tag_id: cardDoc.id,
+          credits: currentBalance
         }
       });
     }
@@ -64,9 +54,8 @@ export async function POST(request) {
     // Deduct cost and update card
     const newBalance = currentBalance - rideCost;
     await updateDoc(cardRef, {
-      balance: newBalance,
-      lastUsed: serverTimestamp(),
-      totalSpent: (cardData.totalSpent || 0) + rideCost
+      credits: newBalance,
+      updated_at: serverTimestamp()
     });
 
     // Log successful transaction
@@ -98,10 +87,8 @@ export async function POST(request) {
       reason: 'Access granted',
       card: {
         ...cardData,
-        balance: newBalance,
-        totalSpent: (cardData.totalSpent || 0) + rideCost,
-        createdAt: cardData.createdAt.toDate(),
-        lastUsed: new Date()
+        tag_id: cardDoc.id,
+        credits: newBalance
       }
     });
 
